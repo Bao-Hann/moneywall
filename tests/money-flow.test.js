@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_PROFILE, analyzeFinance, cashBalanceForMonth } from '../js/finance-engine.js';
-import { kindOf, suggestFlow, monthlyMoney, depositBalances, recordedRefundsForDeposit, categoryHabits, dateForMonth, monthAfterDayChange, ledgerTotals } from '../js/money-flow.js';
-import { initDB, replaceData, readData, saveTransaction, appendTransactions, planImport, validateBackup, compareExcelWithLedger } from '../js/db.js';
-import { renderOverview, renderAnalysis, filteredTransactions } from '../js/ui.js';
+import { kindOf, suggestFlow, monthlyMoney, depositBalances, recordedRefundsForDeposit, categoryHabits, dateForMonth, monthAfterDayChange, ledgerTotals, hbFund } from '../js/money-flow.js';
+import { initDB, replaceData, readData, saveTransaction, appendTransactions, planImport, validateBackup, compareExcelWithLedger, createBackup } from '../js/db.js';
+import { renderOverview, renderAnalysis, renderPlanning, filteredTransactions } from '../js/ui.js';
 import { buildImport, detectSideBalances, hasDailyTotals, compareDailyTotals } from '../js/excel-import.js';
 
 let n = 0;
@@ -11,6 +11,49 @@ const row = (overrides = {}) => ({ id: `flow-${++n}`, date: '2026-11-12', type: 
 const data = (transactions = [], rest = {}) => ({ transactions, recurring_bills: [], debts: [], profile: { ...DEFAULT_PROFILE, openingBalances: { '2026-11': { bank: 1000000, cash: 0 } } }, ...rest });
 const date = new Date(2026, 10, 25);
 const debt = { id: 'loan', name: 'Khoản vay tổng hợp', principal: 900000, apr: 12, minMonthlyPayment: 150000, isHighInterest: true };
+
+test('HB deposits stay separate and transfers add to cash once, including after restoring a backup', async () => {
+  const deposit = row({ type: 'income', group: 'income', category: 'HB', amount: 650000, date: '2026-11-10', flow: { kind: 'hb-in' } });
+  const transfer = row({ type: 'income', group: 'income', category: 'HB', amount: 200000, date: '2026-11-12', flow: { kind: 'hb-out' } });
+  await replaceData(data([row()]));
+  await saveTransaction(deposit, '', '2026-11-25');
+  let saved = await readData();
+  const scope = { month: '2026-11', scope: 'cash' };
+  assert.equal(cashBalanceForMonth(saved, scope.month, '2026-11-25').available, 900000);
+  assert.equal(filteredTransactions(saved, scope).length, 1);
+  await saveTransaction(transfer, '', '2026-11-25');
+  await assert.rejects(saveTransaction(null, deposit.id, '2026-11-25'), /Quỹ HB không đủ tiền/);
+  await assert.rejects(saveTransaction({ ...transfer, date: '2026-11-09' }, '', '2026-11-25'), /Quỹ HB không đủ tiền/);
+  saved = validateBackup(JSON.parse(createBackup(await readData())));
+  const a = analyzeFinance(saved, date), m = monthlyMoney(saved, a);
+  assert.equal(a.current.income, 0);
+  assert.equal(m.available, 1100000);
+  assert.equal(m.received, 200000);
+  assert.equal(hbFund(saved.transactions, '2026-11-11').balance, 650000);
+  assert.equal(hbFund(saved.transactions, a.today).balance, 450000);
+  assert.match(renderPlanning(saved, a, 0), /Quỹ tiết kiệm HB[\s\S]*450\.000[\s\S]*−200\.000/);
+  assert.match(renderOverview(saved, a, true), /Quỹ tiết kiệm HB[\s\S]*450\.000/);
+});
+
+test('Excel HB rows go straight to the fund and can update an earlier offset without a second entry', async () => {
+  const rows = [
+    ['Ngày', 'Nội dung', 'VNĐ', 'Tổng chi/ngày', 'Danh mục'],
+    ['2026-11-02', 'Khoản nhận đợt 1', 220000, 220000, 'HB'],
+    ['2026-11-03', 'Khoản nhận khác', 30000, 30000, 'Khác'],
+  ];
+  const sheet = { rows, merges: [], header: { index: 0, mapping: { date: 0, note: 1, amount: 2, category: 4 } } };
+  const [hb, offset] = buildImport(sheet, { offsetReceipts: true }).rows.map(({ transaction }) => transaction);
+  assert.equal(kindOf(hb), 'hb-in');
+  assert.equal(kindOf(offset), 'offset');
+  assert.equal(kindOf(buildImport(sheet, { mode: 'expense' }).rows[0].transaction), 'hb-in');
+  await replaceData(data([{ ...hb, flow: { kind: 'offset' } }]));
+  assert.equal((await appendTransactions([{ ...hb, id: 'hb-reimport' }])).updated, 1);
+  assert.equal((await appendTransactions([{ ...hb, id: 'hb-second-reimport' }])).skipped, 1);
+  const saved = await readData();
+  assert.equal(saved.transactions.length, 1);
+  assert.equal(hbFund(saved.transactions, '2026-11-25').balance, 220000);
+  assert.equal(ledgerTotals(saved.transactions).received, 0);
+});
 
 test('cash movements reconcile while deposits and refunds stay out of income/spending plans', () => {
   const deposit = row({ amount: 500000, flow: { kind: 'deposit' } });

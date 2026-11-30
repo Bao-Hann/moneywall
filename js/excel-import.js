@@ -1,11 +1,12 @@
 import { CATEGORIES, GROUP_LABELS, localDate } from './finance-engine.js';
 import { validateRecord, uuid } from './db.js';
-import { suggestFlow } from './money-flow.js';
+import { FLOW_LABELS, suggestFlow } from './money-flow.js';
 
 export const MAX_IMPORT_ROWS = 10000;
 const blank = (x) => x === undefined || x === null || x === '';
 export const normalizeLabel = (x) => String(x ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replaceAll('đ', 'd').replaceAll('Đ', 'D').toLowerCase().replace(/[^a-z0-9]/g, '');
 const val = (cell) => cell && typeof cell === 'object' && !(cell instanceof Date) && Object.hasOwn(cell, 'v') ? cell.v : cell;
+const hbTypes = new Map(['hb-in', 'hb-out'].map((kind) => [normalizeLabel(FLOW_LABELS[kind]), kind]));
 
 /** Arithmetic grammar only: no eval, cell references, functions, or external links. */
 export function arithmeticFormula(formula) {
@@ -209,7 +210,12 @@ export function buildImport(sheet, { headerRow = sheet.header.index, mapping = s
       const parsedMoney = parseMoney(amountCell, multiplier), signed = parsedMoney.amount;
       if (signed === 0) { skipped++; continue; }
       const rawType = normalizeLabel(val(get(cells, 'type')));
-      let type = ['income', 'thu', 'khoanthu', 'buchitrongngay'].includes(rawType) ? 'income' : ['expense', 'chi', 'khoanchi'].includes(rawType) ? 'expense' : mode === 'income' ? 'income' : mode === 'expense' ? 'expense' : signed > 0 ? 'income' : 'expense';
+      const explicitHb = hbTypes.get(rawType);
+      const hbLabel = [label, rawCategory].some((entry) => ['hb', 'quyhb', 'quytietkiemhb'].includes(normalizeLabel(entry)));
+      const explicitIncome = !!explicitHb || ['income', 'thu', 'khoanthu', 'buchitrongngay'].includes(rawType);
+      const explicitExpense = ['expense', 'chi', 'khoanchi'].includes(rawType);
+      const inferredIncome = mode === 'income' || signed > 0 && (mode !== 'expense' || hbLabel);
+      const type = explicitIncome || !explicitExpense && inferredIncome ? 'income' : 'expense';
       const rawGroup = String(val(get(cells, 'group')) ?? '').trim();
       const legacyGroups = { thunhap: 'income', thietyeu: 'needs', mongmuon: 'wants', tietkiemtrano: 'savings_debt' };
       const explicitGroup = Object.keys(GROUP_LABELS).find((g) => g === rawGroup || normalizeLabel(GROUP_LABELS[g]) === normalizeLabel(rawGroup)) || legacyGroups[normalizeLabel(rawGroup)];
@@ -221,10 +227,12 @@ export function buildImport(sheet, { headerRow = sheet.header.index, mapping = s
       const warnings = [];
       if (!rawCategory) warnings.push('Chưa có danh mục trong tệp.');
       if (parsedMoney.cachedFormula) warnings.push('Dùng kết quả công thức đã lưu trong tệp.');
-      let kind = suggestFlow({ type, note });
+      let kind = explicitHb ?? suggestFlow({ type, note });
+      if (kind === 'regular' && type === 'income' && hbLabel) kind = 'hb-in';
       const support = [label, extra, category].some((entry) => /^(tien)?(chucap|sinhhoatphi)/.test(normalizeLabel(entry)));
       if (kind === 'regular' && type === 'income' && (rawType === 'buchitrongngay' || offsetReceipts && !support)) kind = 'offset';
       if (kind === 'deposit' || kind === 'refund') warnings.push(kind === 'deposit' ? 'Gợi ý tách tiền cọc khỏi chi sinh hoạt. Có thể đổi cách tính ở cột bên phải.' : 'Gợi ý tách tiền hoàn khỏi thu nhập mới. Sau khi nhập, chọn khoản cọc liên quan.');
+      if (kind === 'hb-in') warnings.push('Khoản này vào quỹ HB. Có thể đổi ở cột Cách tính.');
       const transaction = validateRecord('transactions', { id: uuid(), date, type, amount: Math.abs(signed), group, category, isFixedBill: kind === 'regular' && type === 'expense' && ['1', 'true', 'co', 'yes'].includes(rawFixed), note: note || category, createdAt: Date.now(), ...(kind !== 'regular' ? { flow: { kind } } : {}) });
       categories.add(rawCategory || 'Chưa phân loại');
       records.push({ row: r + 1, transaction, warnings, selected: true });

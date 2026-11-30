@@ -1,13 +1,37 @@
 // One ledger owns every cash movement. Plans use earned income and ordinary spending only.
-export const FLOW_LABELS = Object.freeze({ regular: 'Thu chi thường', offset: 'Bù chi trong ngày', deposit: 'Tiền cọc', refund: 'Tiền được hoàn', 'reserve-in': 'Chuyển vào quỹ', 'reserve-out': 'Rút từ quỹ', debt: 'Trả nợ' });
+export const FLOW_LABELS = Object.freeze({ regular: 'Thu chi thường', offset: 'Bù chi trong ngày', deposit: 'Tiền cọc', refund: 'Tiền được hoàn', 'reserve-in': 'Chuyển vào quỹ', 'reserve-out': 'Rút từ quỹ', 'hb-in': 'Gửi vào quỹ HB', 'hb-out': 'Chuyển HB sang tiền chi tiêu', debt: 'Trả nợ' });
 export const kindOf = (t) => t.flow?.kind || 'regular';
 export const isPlanTransaction = (t) => kindOf(t) === 'regular';
 export const isLivingExpense = (t) => isPlanTransaction(t) && t.type === 'expense' && ['needs', 'wants'].includes(t.group);
 export const bankSupport = (opening) => opening?.bankIsSupport ? opening.bank : null;
+export const isHbMovement = (t) => ['hb-in', 'hb-out'].includes(kindOf(t));
+export function hbFund(transactions, through) {
+  const rows = transactions.filter((t) => isHbMovement(t) && t.date <= through);
+  let saved = 0, transferred = 0;
+  for (const t of rows) {
+    if (kindOf(t) === 'hb-in') saved += t.amount;
+    else transferred += t.amount;
+  }
+  return { rows, saved, transferred, balance: saved - transferred };
+}
+export function validateHbHistory(transactions) {
+  const netByDay = new Map();
+  for (const t of transactions) {
+    if (!isHbMovement(t)) continue;
+    const movement = kindOf(t) === 'hb-in' ? t.amount : -t.amount;
+    netByDay.set(t.date, (netByDay.get(t.date) ?? 0) + movement);
+  }
+  let balance = 0;
+  for (const date of [...netByDay.keys()].sort()) {
+    balance += netByDay.get(date);
+    if (balance < 0) throw new Error('Quỹ HB không đủ tiền vào ngày chuyển. Kiểm tra lại số tiền hoặc ngày ghi.');
+  }
+}
 export function ledgerTotals(transactions) {
   let income = 0, expense = 0, offsets = 0;
   const spendingDates = new Set();
   for (const t of transactions) {
+    if (kindOf(t) === 'hb-in') continue;
     if (t.type === 'income' && kindOf(t) === 'offset') offsets += t.amount;
     else if (t.type === 'income') income += t.amount;
     else if (t.type === 'expense') { expense += t.amount; spendingDates.add(t.date); }
@@ -59,7 +83,7 @@ export function monthAfterDayChange(selectedMonth, previousDay, nextDay) {
   return selectedMonth === previousDay.slice(0, 7) ? nextDay.slice(0, 7) : selectedMonth;
 }
 export function monthlyMoney(data, a) {
-  const rows = data.transactions.filter((t) => t.date.startsWith(a.month) && t.date <= a.today);
+  const rows = data.transactions.filter((t) => t.date.startsWith(a.month) && t.date <= a.today && kindOf(t) !== 'hb-in');
   const incoming = rows.filter((t) => t.type === 'income'), outgoing = rows.filter((t) => t.type === 'expense');
   const opening = data.profile.openingBalances?.[a.month];
   const { received, expense: paid, net, actualSpent, offsets } = ledgerTotals(rows);
@@ -173,6 +197,8 @@ export function changeTransaction(data, next, id, today) {
   if (profile.liquidSavings < 0) throw new Error('Quỹ không đủ tiền cho thay đổi này. Kiểm tra số dư quỹ trước.');
   if (debts.some((d) => d.principal < 0)) throw new Error('Phần trả gốc lớn hơn số nợ còn lại.');
   if (next) transactions.push(next);
+  if (next && isHbMovement(next) && next.date > today) throw new Error('Ghi giao dịch quỹ HB sau khi tiền đã vào quỹ hoặc đã chuyển sang tiền chi tiêu.');
+  if ((previous && isHbMovement(previous)) || (next && isHbMovement(next))) validateHbHistory(transactions);
   // Recheck all links: editing/deleting a deposit must not orphan or overpay its refunds.
   for (const refund of transactions.filter((t) => kindOf(t) === 'refund' && t.flow?.targetId)) {
     const deposit = transactions.find((t) => t.id === refund.flow.targetId && kindOf(t) === 'deposit');

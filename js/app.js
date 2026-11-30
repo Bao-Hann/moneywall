@@ -112,7 +112,10 @@ function flowFields(selectedTarget = '') {
   if (['reserve-in', 'debt'].includes(kind)) form.elements.group.value = 'savings_debt';
   if (isRefund || kind === 'reserve-out') form.elements.group.value = 'income';
   if (kind === 'deposit' && form.elements.group.value === 'savings_debt') form.elements.group.value = 'needs';
-  const copies = { regular: 'Lưu vào sổ và cập nhật số dư, tổng thu chi.', deposit: 'Tiền đã ra khỏi ví nhưng còn chờ nhận lại. Tách khỏi chi sinh hoạt.', offset: 'Khoản này giảm số chi của ngày đã ghi và được cộng vào số dư một lần.', refund: 'Tiền quay về ví, không cộng vào thu nhập mới. Chọn khoản cọc để cập nhật số còn chờ.', 'reserve-in': 'Thêm khoản chi vào sổ và tăng quỹ cùng một lần lưu.', 'reserve-out': 'Thêm tiền vào ví và giảm quỹ cùng lúc; không tính là thu nhập mới.', debt: 'Thêm khoản chi vào sổ, đồng thời trừ nợ đúng phần tiền gốc bạn nhập.' };
+  const copies = {
+    'hb-in': 'Ghi tiền nhận vào quỹ HB. Khoản này được để dành riêng.',
+    'hb-out': 'Giảm quỹ HB và cộng vào tiền chi tiêu vào ngày đã ghi.',
+    regular: 'Lưu vào sổ và cập nhật số dư, tổng thu chi.', deposit: 'Tiền đã ra khỏi ví nhưng còn chờ nhận lại. Tách khỏi chi sinh hoạt.', offset: 'Khoản này giảm số chi của ngày đã ghi và được cộng vào số dư một lần.', refund: 'Tiền quay về ví, không cộng vào thu nhập mới. Chọn khoản cọc để cập nhật số còn chờ.', 'reserve-in': 'Thêm khoản chi vào sổ và tăng quỹ cùng một lần lưu.', 'reserve-out': 'Thêm tiền vào ví và giảm quỹ cùng lúc; không tính là thu nhập mới.', debt: 'Thêm khoản chi vào sổ, đồng thời trừ nợ đúng phần tiền gốc bạn nhập.' };
   document.getElementById('tx-flow-explanation').textContent = copies[kind];
   const regular = kind === 'regular'; form.elements.isFixedBill.disabled = !regular || form.elements.type.value === 'income';
   if (form.elements.isFixedBill.disabled) { form.elements.isFixedBill.checked = false; form.elements.billId.value = ''; }
@@ -128,7 +131,7 @@ function billFields(selected = '') {
   form.elements.budgetTiming.disabled = !canChooseTiming;
 }
 function flowOptions(form, kind = 'regular') {
-  const options = form.elements.type.value === 'income' ? [['regular', 'Thu nhập mới / Chu cấp'], ['offset', 'Bù chi trong ngày'], ['refund', 'Tiền được hoàn'], ['reserve-out', 'Rút từ quỹ để dành']] : [['regular', 'Chi tiêu bình thường'], ['deposit', 'Tiền cọc chờ hoàn'], ['reserve-in', 'Chuyển vào quỹ để dành'], ['debt', 'Trả nợ']];
+  const options = form.elements.type.value === 'income' ? [['regular', 'Thu nhập mới / Chu cấp'], ['offset', 'Bù chi trong ngày'], ['refund', 'Tiền được hoàn'], ['reserve-out', 'Rút từ quỹ để dành'], ['hb-in', 'Gửi vào quỹ HB'], ['hb-out', 'Chuyển HB sang tiền chi tiêu']] : [['regular', 'Chi tiêu bình thường'], ['deposit', 'Tiền cọc chờ hoàn'], ['reserve-in', 'Chuyển vào quỹ để dành'], ['debt', 'Trả nợ']];
   form.elements.flowKind.innerHTML = options.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
   form.elements.flowKind.value = options.some(([k]) => k === kind) ? kind : 'regular';
 }
@@ -141,7 +144,8 @@ function openTransaction(record) {
   form.elements.principal.value = record?.flow?.principal ?? '';
   flowFields(record?.flow?.targetId || '');
   document.getElementById('transaction-error').hidden = true;
-  document.getElementById('transaction-dialog-title').textContent = record?.id ? 'Sửa khoản đã ghi' : 'Ghi thu chi';
+  const title = { 'hb-in': 'Gửi vào quỹ HB', 'hb-out': 'Chuyển HB sang tiền chi tiêu' };
+  document.getElementById('transaction-dialog-title').textContent = record?.id ? 'Sửa khoản đã ghi' : title[record?.flow?.kind] ?? 'Ghi thu chi';
   document.getElementById('transaction-dialog').showModal(); form.elements.amount.focus();
 }
 function openRefund(depositId, action, transactionId) {
@@ -248,6 +252,9 @@ async function handleAction(action, id, attrs = {}) {
   else if (action === 'new-deposit') openTransaction({ type: 'expense', group: 'needs', category: '', note: '', date: state.analysis.today, flow: { kind: 'deposit' } });
   else if (['refund-deposit', 'refund-use-existing', 'refund-new'].includes(action)) openRefund(id, action, attrs.transaction);
   else if (action === 'reserve-in' || action === 'reserve-out') openTransaction({ type: action === 'reserve-in' ? 'expense' : 'income', group: action === 'reserve-in' ? 'savings_debt' : 'income', category: 'Quỹ để dành', note: action === 'reserve-in' ? 'Chuyển vào quỹ' : 'Rút từ quỹ', date: state.analysis.today, flow: { kind: action } });
+  else if (action === 'hb-in' || action === 'hb-out') {
+    openTransaction({ type: 'income', group: 'income', category: 'HB', note: '', date: state.analysis.today, flow: { kind: action } });
+  }
   else if (action === 'pay-debt') { const debt = find('debts'); if (debt) openTransaction({ type: 'expense', group: 'savings_debt', category: 'Trả nợ', note: `Trả nợ: ${debt.name}`, amount: Math.min(debt.principal, debt.minMonthlyPayment) || '', date: state.analysis.today, flow: { kind: 'debt', targetId: debt.id } }); }
   else if (action === 'setup-import-debt') { openDebt({ name: 'Khoản nợ từ sổ Excel', principal: state.importHints.debt }); }
   else if (action === 'dismiss-import-hint') { state.importHints = null; render(); }

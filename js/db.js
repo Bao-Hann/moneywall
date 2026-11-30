@@ -1,5 +1,5 @@
 import { DEFAULT_PROFILE, GROUP_LABELS, localDate } from './finance-engine.js';
-import { FLOW_LABELS, changeTransaction, isLivingExpense, kindOf } from './money-flow.js';
+import { FLOW_LABELS, changeTransaction, isHbMovement, isLivingExpense, kindOf, validateHbHistory } from './money-flow.js';
 import { budgetCategoryKey, categoryLimitsForMonth } from './category-budgets.js';
 
 const STORES = ['transactions', 'recurring_bills', 'debts', 'profile'];
@@ -163,6 +163,7 @@ export function planImport(clean, existing, { skipDuplicates = true, updateDetai
     if (updateDetails) {
       if (old.category === 'Chưa phân loại' && t.category !== old.category) { updated.category = t.category; updated.group = t.group; }
       if (kindOf(old) === 'regular' && ['deposit', 'refund', 'offset'].includes(kindOf(t))) { updated.flow = t.flow; updated.isFixedBill = false; }
+      if (['regular', 'offset'].includes(kindOf(old)) && isHbMovement(t)) { updated.flow = t.flow; updated.isFixedBill = false; }
       if (t.isFixedBill && !old.isFixedBill && kindOf(updated) === 'regular') updated.isFixedBill = true;
       if (JSON.stringify(updated) !== JSON.stringify(old)) updates.push(updated);
     }
@@ -172,7 +173,7 @@ export function planImport(clean, existing, { skipDuplicates = true, updateDetai
 export async function appendTransactions(records, { skipDuplicates = true, openingBalance = null, liquidSavings = null, updateDetails = true } = {}) {
   if (!Array.isArray(records) || records.length > 10000) throw new Error('Mỗi lần nhập tối đa 10.000 giao dịch.');
   const clean = records.map((record) => validateRecord('transactions', record));
-  if (clean.some((t) => !['regular', 'deposit', 'refund', 'offset'].includes(kindOf(t)))) throw new Error('Ghi chuyển quỹ và trả nợ bằng chức năng trong sổ để cập nhật các số dư cùng lúc.');
+  if (clean.some((t) => !['regular', 'deposit', 'refund', 'offset', 'hb-in', 'hb-out'].includes(kindOf(t)))) throw new Error('Ghi chuyển quỹ và trả nợ bằng chức năng trong sổ để cập nhật các số dư cùng lúc.');
   const opening = openingBalance ? validateOpeningBalance(openingBalance) : null;
   if (liquidSavings !== null) money(liquidSavings, 'Quỹ để dành từ Excel');
   const profileChanges = !!opening || liquidSavings !== null;
@@ -187,7 +188,12 @@ export async function appendTransactions(records, { skipDuplicates = true, openi
   };
   if (new Set(clean.map((t) => t.id)).size !== clean.length) throw new Error('Có mã giao dịch trùng nhau trong tệp nhập.');
   const select = (existing) => {
-    return planImport(clean, existing, { skipDuplicates, updateDetails });
+    const result = planImport(clean, existing, { skipDuplicates, updateDetails });
+    if (result.accepted.some(isHbMovement) || result.updates.some(isHbMovement)) {
+      const updatedIds = new Set(result.updates.map((t) => t.id));
+      validateHbHistory([...existing.filter((t) => !updatedIds.has(t.id)), ...result.accepted, ...result.updates]);
+    }
+    return result;
   };
   if (!database) {
     const result = select([...memory.transactions.values()]);
@@ -276,7 +282,7 @@ export function validateRecord(store, value) {
     if (value.flow) {
       const kind = value.flow.kind;
       assert(Object.hasOwn(FLOW_LABELS, kind), 'Cách tính khoản tiền không hợp lệ.');
-      assert(!(['deposit', 'reserve-in', 'debt'].includes(kind) && value.type !== 'expense') && !(['refund', 'reserve-out', 'offset'].includes(kind) && value.type !== 'income'), 'Cách tính không khớp khoản thu hoặc chi.');
+      assert(!(['deposit', 'reserve-in', 'debt'].includes(kind) && value.type !== 'expense') && !(['refund', 'reserve-out', 'offset', 'hb-in', 'hb-out'].includes(kind) && value.type !== 'income'), 'Cách tính không khớp khoản thu hoặc chi.');
       assert(!['reserve-in', 'debt'].includes(kind) || value.group === 'savings_debt', 'Chuyển quỹ và trả nợ cần thuộc nhóm Để dành & Trả nợ.');
       const flow = { kind };
       if (value.flow.targetId) flow.targetId = text(value.flow.targetId, 'Khoản liên kết', 100);
@@ -318,6 +324,7 @@ export function validateBackup(input) {
     assert(new Set(clean[s].map((x) => x.id)).size === clean[s].length, 'Tệp có mã bản ghi trùng lặp.');
   }
   clean.profile = validateRecord('profile', input.data.profile);
+  validateHbHistory(clean.transactions);
   return clean;
 }
 export function createBackup(data, timestamp = Date.now()) {
@@ -325,6 +332,6 @@ export function createBackup(data, timestamp = Date.now()) {
 }
 export function createCSV(transactions) {
   const cell = (v) => { let s = String(v ?? ''); if (/^\s*[=+\-@]|^[\t\r]/.test(s)) s = `'${s}`; return `"${s.replaceAll('"', '""')}"`; };
-  const rows = [['Ngày', 'Loại', 'Số tiền (VND)', 'Nhóm', 'Danh mục', 'Hóa đơn cố định', 'Ghi chú'], ...[...transactions].sort((a, b) => a.date.localeCompare(b.date)).map((t) => [t.date, kindOf(t) === 'offset' ? FLOW_LABELS.offset : t.type === 'income' ? 'Thu' : 'Chi', t.amount, GROUP_LABELS[t.group], t.category, t.isFixedBill ? 'Có' : 'Không', t.note])];
+  const rows = [['Ngày', 'Loại', 'Số tiền (VND)', 'Nhóm', 'Danh mục', 'Hóa đơn cố định', 'Ghi chú'], ...[...transactions].sort((a, b) => a.date.localeCompare(b.date)).map((t) => [t.date, kindOf(t) === 'offset' || isHbMovement(t) ? FLOW_LABELS[kindOf(t)] : t.type === 'income' ? 'Thu' : 'Chi', t.amount, GROUP_LABELS[t.group], t.category, t.isFixedBill ? 'Có' : 'Không', t.note])];
   return '\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n');
 }

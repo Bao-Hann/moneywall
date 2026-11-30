@@ -12,6 +12,7 @@ Sổ quản lý chi tiêu cá nhân tiếng Việt, ưu tiên sử dụng trên 
 4. Ở **Phân tích**, chọn một trong bốn phần: Sức khỏe tài chính, Kế hoạch chi tiêu, Dòng tiền & dự báo, Thói quen & cảnh báo. Các giá trị chính luôn hiển thị; bấm liên kết để mở đúng khoản đã ghi. Chỉ phần giải thích công thức được thu gọn.
    - Trong **Kế hoạch chi tiêu → Mức chi theo danh mục**, chọn **Dùng mức thử** cho các danh mục phù hợp hoặc tự đặt mức. Mức thường xuyên áp dụng từ tháng đang xem đến lần chỉnh kế tiếp. Mức dự trù theo lần chỉ dùng cho tháng đang xem. Bấm **Xem đã chi** hoặc **Xem khoản theo lần** để đối chiếu với sổ.
 5. Ở **Khoản cần lo**, thêm hóa đơn, nợ hoặc quỹ. Ghi thanh toán, chuyển quỹ và trả nợ tại đây sẽ cập nhật cùng sổ thu chi.
+   - Mở **Quỹ tiết kiệm HB** để ghi từng khoản HB, xem số dư và lịch sử. Tiền gửi vào quỹ được giữ riêng. Khi ghi chuyển sang tiền chi tiêu, số tiền đó vào sổ thu chi. Lúc nhập Excel, khoản nhận có danh mục **HB** được gợi ý đưa vào quỹ.
 6. Vào **Sao lưu & Cài đặt → Sao lưu dữ liệu** định kỳ, trước khi đổi máy hoặc dọn dữ liệu trình duyệt.
 
 Không tự nạp dữ liệu mẫu. Mục thử mẫu trong Cài đặt luôn hỏi trước khi thay sổ.
